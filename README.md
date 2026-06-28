@@ -1,0 +1,209 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/kariemseiam/obs-cli/main/assets/obs-logo.svg" alt="obs" width="200">
+</p>
+
+<h1 align="center">obs — Obsidian CLI</h1>
+
+<p align="center">
+  <b>Capture, search, and manage your Obsidian vault from the terminal.</b><br>
+  <i>Your knowledge base, piped through the shell.</i>
+</p>
+
+<p align="center">
+  <a href="#quick-start"><b>Quick Start</b></a> •
+  <a href="#features"><b>Features</b></a> •
+  <a href="#commands"><b>Commands</b></a> •
+  <a href="docs/GUIDE.md"><b>Guide</b></a> •
+  <a href="docs/FAQ.md"><b>FAQ</b></a>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/obs-cli/">
+    <img src="https://img.shields.io/pypi/v/obs-cli?style=flat-square&label=version&color=blue" alt="PyPI">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-green.svg?style=flat-square" alt="License">
+  </a>
+  <a href="https://pypi.org/project/obs-cli/">
+    <img src="https://img.shields.io/pypi/pyversions/obs-cli?style=flat-square" alt="Python versions">
+  </a>
+  <a href="https://github.com/kariemseiam/obs-cli">
+    <img src="https://img.shields.io/github/stars/kariemseiam/obs-cli?style=flat-square&logo=github" alt="Stars">
+  </a>
+</p>
+
+<br>
+
+![obs demo](assets/demo.gif)
+
+---
+
+## Quick Start
+
+```bash
+# Install
+pipx install obs-cli
+
+# Set your vault
+obs config --vault ~/my-vault
+
+# Capture a thought
+echo "meeting with design team tomorrow" | obs capture
+
+# Create a note
+obs new "Project Architecture" --tags design,architecture --open
+
+# Search everything
+obs search "API design"
+```
+
+**That's it.** No plugins. No configuration files to learn. `obs` talks to your vault files directly — read, write, open.
+
+---
+
+## Features
+
+| Feature | Description |
+|---------|-------------|
+| ⚡ **Capture** | Pipe ideas from anywhere — stdin becomes a note in under 100ms |
+| 🔍 **Search** | ripgrep-powered full-text search with ranked results and highlighting |
+| 📂 **List & Filter** | List notes, filter by tag, see metadata at a glance |
+| 🖱️ **fzf Integration** | Interactive fuzzy find with live markdown preview |
+| 🔗 **Wiki-Link Graph** | Rename notes and auto-fix every `[[link]]` across your vault |
+| 📋 **Frontmatter** | Get/set YAML frontmatter fields — single notes or batch |
+| 🏥 **Doctor** | Health check: broken links, missing frontmatter, stale notes |
+| 🏷️ **Tags** | List, rename, and merge tags across your entire vault |
+| 📅 **Daily Notes** | Create and append to daily notes automatically |
+| 🧩 **Templates** | Note creation with template substitution (`{{title}}`) |
+| 🔗 **Obsidian URI** | Open any note in Obsidian via `obsidian://` through flatpak |
+| 🐙 **Git** | Status, log, commit, diff — vault operations without leaving the terminal |
+| 🎨 **Colors** | Clean ANSI output with `NO_COLOR` support for piping |
+| 🐚 **Completions** | Bash and Zsh shell completion generation |
+
+---
+
+## Commands
+
+```
+obs new <title>          Create a note (template, tags, open in Obsidian)
+obs today                Create/open your daily note
+obs capture              Stdin → daily note (or named with --title)
+obs open <title>         Open any note in Obsidian GUI
+obs search <query>       Full-text search with ranking
+obs find [query]         Interactive fzf with live preview
+obs list [--tag T]       List notes, filter by tag
+obs rename <old> <new>   Rename + fix all [[wiki-links]] vault-wide
+obs frontmatter get/set  Read/write YAML frontmatter
+obs frontmatter batch    Bulk update with --where filter
+obs links <note>         Show incoming + outgoing links
+obs orphans              Find notes nobody links to
+obs doctor               Check vault health
+obs tags list/rename     Tag management
+obs git status/log/diff  Vault git operations
+obs vault                Vault stats
+obs completions bash/zsh Shell completions
+```
+
+### Query expressions
+
+Filter notes with expressive queries:
+
+```bash
+# Tag filter
+obs list --tag project
+
+# Batch frontmatter with conditions
+obs frontmatter set status archived --where "tag:#project AND modified:>90d"
+
+# Search with context
+obs search "rate limiting" 
+```
+
+---
+
+## Why obs?
+
+**Obsidian has a beautiful GUI.** It's the best tool for browsing, reading, and linking your notes. But there's a class of operations that a GUI handles poorly:
+
+- **Capture** — a thought hits while you're in a terminal. Opening Obsidian takes 5+ seconds. `echo "idea" | obs capture` takes 100ms.
+- **Automation** — batch-update frontmatter on 50 notes, rename a tag across your vault, check for broken links. These are systematic operations that belong in a script.
+- **Composition** — `obs find "system design" | xargs obs open` pipes the graph explorer into the GUI. `obs search "TODO" | grep -c ""` counts your open items. The CLI composes; the GUI doesn't.
+- **Shell integration** — cron jobs, git hooks, CI pipelines, editor plugins. Anywhere you can run a shell command, `obs` works.
+
+**The vault is a database. The GUI is your spreadsheet view. obs is SQL.**
+
+---
+
+## Installation
+
+### pipx (recommended)
+
+```bash
+pipx install obs-cli
+```
+
+### pip
+
+```bash
+pip install obs-cli
+```
+
+### From source
+
+```bash
+git clone https://github.com/kariemseiam/obs-cli.git
+cd obs-cli
+pipx install .
+```
+
+### Completions
+
+```bash
+# Bash
+obs completions bash > /usr/local/share/bash-completion/completions/obs
+
+# Zsh
+obs completions zsh > /usr/local/share/zsh/site-functions/_obs
+```
+
+---
+
+## Requirements
+
+- **Python 3.10+** — stdlib only, plus `pyyaml` for frontmatter parsing
+- **Obsidian** (optional) — for the `open` command (flatpak or AppImage)
+- **ripgrep** (optional) — faster search with `rg`
+- **fzf** (optional) — interactive `find` preview mode
+- **git** (optional) — `git` subcommands
+
+---
+
+## Documentation
+
+- **[GUIDE.md](docs/GUIDE.md)** — full walkthrough with examples
+- **[FAQ.md](docs/FAQ.md)** — common questions and troubleshooting
+- **[CHANGELOG.md](CHANGELOG.md)** — version history
+
+---
+
+## Contributing
+
+1. Fork the repo
+2. Create a branch: `git checkout -b feature/my-feature`
+3. Install in dev mode: `pip install -e ".[dev]"`
+4. Run tests: `bash tests/acceptance.sh`
+5. Submit a PR
+
+We respond to all PRs within 48 hours.
+
+---
+
+## License
+
+MIT © [Kariem Seiam](mailto:kariem@seiam.dev)
+
+---
+
+<p align="center">
+  <sub>Built for the terminal. Powered by Obsidian vaults. Made by Kariem.</sub>
+</p>
