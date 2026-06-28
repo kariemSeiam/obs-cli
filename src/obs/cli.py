@@ -23,7 +23,7 @@ import textwrap
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, NoReturn, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 try:
@@ -71,7 +71,7 @@ def _err(msg: str) -> None:
     print(_c("✗", _RED, _BOLD), _c(msg, _RED), file=sys.stderr)
 
 
-def _die(msg: str, code: int = 1) -> None:
+def _die(msg: str, code: int = 1) -> NoReturn:
     _err(msg)
     sys.exit(code)
 
