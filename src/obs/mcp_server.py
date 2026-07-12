@@ -47,9 +47,17 @@ def _vault() -> Path:
 
 def _resolve_note(vault: Path, title: str) -> Path:
     p = obs_cli._find_note(vault, title)
-    if not p:
-        raise ValueError(f"note not found: {title}")
-    return p
+    if p:
+        return p
+    slug_low = obs_cli._safe_filename(title).lower()
+    ambiguous = sorted(p for p in vault.rglob("*.md") if p.stem.lower() == slug_low)
+    if len(ambiguous) > 1:
+        rels = ", ".join(str(c.relative_to(vault)) for c in ambiguous)
+        raise ValueError(
+            f"ambiguous note title '{title}' — matches {len(ambiguous)} files: {rels}. "
+            f"Qualify with a folder, e.g. '{ambiguous[0].parent.name}/{title}'"
+        )
+    raise ValueError(f"note not found: {title}")
 
 
 @mcp.tool()

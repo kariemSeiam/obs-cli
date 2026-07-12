@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.1 (2026-07-12)
+
+### Fixed
+
+- **`_find_note` (used by `get_note`/`patch_note`/`open`/`rename`/
+  `frontmatter`/`delete`/`section` — everywhere a title resolves to a
+  file) had no ambiguity protection**, unlike the strict link-graph
+  resolver added in 0.2.0. A vault whose `.venom/`-style scaffolding
+  repeats filenames like `CONTEXT.md`/`MEMORY.md` across many project
+  folders would have a bare `--note CONTEXT` silently resolve to
+  whichever file `rglob` happened to list first — not necessarily the
+  right one. Now: ambiguous bare titles refuse with a clear error
+  listing every match and how to disambiguate (`Qualify with a folder,
+  e.g. 'Studio/.venom/CONTEXT'`). Added path-qualified lookup
+  (`--note "folder/Note"`, path-suffix matched, mirroring the link
+  resolver) so ambiguous titles have a real, direct fix.
+
 ## 0.2.0 (2026-07-12)
 
 Correctness and safety pass.

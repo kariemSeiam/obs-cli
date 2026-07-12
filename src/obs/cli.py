@@ -260,31 +260,67 @@ def _safe_filename(title: str) -> str:
 
 
 def _find_note(vault: Path, query: str) -> Optional[Path]:
-    """Resolve a query to a note path. Supports slug, stem, substring."""
-    slug = _safe_filename(query)
+    """Resolve a query to a note path — slug, stem, substring, or a
+    path-qualified query like 'folder/Note' for disambiguation.
+
+    Ambiguous matches (the same title in more than one folder — common
+    with repeated scaffolding filenames like CONTEXT.md/MEMORY.md across
+    many project folders) resolve to None rather than silently picking
+    one. That mirrors the strict link-graph resolver: guessing here would
+    mean `patch_note`/`get_note`/`delete_note` could silently act on the
+    wrong file.
+    """
     candidates = sorted(vault.rglob("*.md"))
 
-    # exact slug match
-    for p in candidates:
-        if p.stem == slug:
-            return p
-    # case-insensitive
+    if "/" in query:
+        q = query[:-3] if query.lower().endswith(".md") else query
+        parts = Path(q).parts
+        parts_lower = tuple(p.lower() for p in parts)
+        exact, ci = [], []
+        for p in candidates:
+            rel_parts = p.relative_to(vault).with_suffix("").parts
+            if len(rel_parts) < len(parts):
+                continue
+            tail = rel_parts[-len(parts):]
+            if tail == parts:
+                exact.append(p)
+            elif tuple(x.lower() for x in tail) == parts_lower:
+                ci.append(p)
+        pool = exact or ci
+        return pool[0] if len(pool) == 1 else None
+
+    slug = _safe_filename(query)
+
+    exact = [p for p in candidates if p.stem == slug]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return None
+
     low = slug.lower()
-    for p in candidates:
-        if p.stem.lower() == low:
-            return p
-    # substring
+    ci = [p for p in candidates if p.stem.lower() == low]
+    if len(ci) == 1:
+        return ci[0]
+    if len(ci) > 1:
+        return None
+
     low_q = query.lower()
-    for p in candidates:
-        if low_q in p.stem.lower():
-            return p
-    return None
+    sub = [p for p in candidates if low_q in p.stem.lower()]
+    return sub[0] if len(sub) == 1 else None
 
 
 def _note_path(vault: Path, query: str) -> Path:
     p = _find_note(vault, query)
     if p:
         return p
+    slug_low = _safe_filename(query).lower()
+    ambiguous = sorted(p for p in vault.rglob("*.md") if p.stem.lower() == slug_low)
+    if len(ambiguous) > 1:
+        rels = ", ".join(str(c.relative_to(vault)) for c in ambiguous)
+        _die(
+            f"ambiguous note title '{query}' — matches {len(ambiguous)} files: {rels}. "
+            f"Qualify with a folder, e.g. '{ambiguous[0].parent.name}/{query}'"
+        )
     _die(f"note not found: {query}")
 
 
