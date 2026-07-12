@@ -312,3 +312,39 @@ def test_new_note_strips_only_filesystem_illegal_chars(tmp_path):
     created = list(tmp_path.glob("Bad*"))
     assert len(created) == 1
     assert created[0].name == "Bad Name Test.md"
+
+
+# ── note lookup: ambiguous bare titles must not silently pick one ──
+
+def test_ambiguous_note_title_refuses_with_clear_error(tmp_path, capsys):
+    """.venom/ scaffolding repeats CONTEXT.md/MEMORY.md across many
+    project folders. A bare --note CONTEXT must not silently resolve to
+    whichever one rglob happens to list first."""
+    _write(tmp_path, "A/CONTEXT.md", "title: CONTEXT", "A's context.\n")
+    _write(tmp_path, "B/CONTEXT.md", "title: CONTEXT", "B's context.\n")
+
+    with pytest.raises(SystemExit):
+        _run(tmp_path, ["frontmatter", "get", "title", "--note", "CONTEXT"])
+    err = capsys.readouterr().err
+    assert "ambiguous" in err
+    assert "A/CONTEXT.md" in err and "B/CONTEXT.md" in err
+
+
+def test_path_qualified_note_lookup_disambiguates(tmp_path, capsys):
+    _write(tmp_path, "A/CONTEXT.md", "title: CONTEXT", "A's context.\n")
+    _write(tmp_path, "B/CONTEXT.md", "title: CONTEXT", "B's context.\n")
+
+    _run(tmp_path, ["section", "A/CONTEXT", "--frontmatter", "title"])
+    out = capsys.readouterr().out
+    assert "CONTEXT" in out  # resolved without raising
+
+    _run(tmp_path, ["section", "B/CONTEXT", "--frontmatter", "title"])
+    out2 = capsys.readouterr().out
+    assert "CONTEXT" in out2
+
+
+def test_unambiguous_bare_title_still_resolves(tmp_path, capsys):
+    _write(tmp_path, "Only.md", "title: Only", "content\n")
+    _run(tmp_path, ["frontmatter", "get", "title", "--note", "Only"])
+    out = capsys.readouterr().out
+    assert "Only" in out

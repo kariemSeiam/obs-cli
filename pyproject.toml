@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "obs-cli"
-version = "0.2.0"
+version = "0.2.1"
 description = "A CLI for Obsidian vaults — capture, search, and manage your knowledge from the terminal"
 readme = "README.md"
 license = { text = "MIT" }
