@@ -1,5 +1,95 @@
 # Changelog
 
+## 0.2.0 (2026-07-12)
+
+Correctness and safety pass.
+
+### Fixed
+
+- **Orphans/links/doctor broken for any filename with a space** — link
+  targets were slugified (`Meeting Notes` → `Meeting-Notes`) before being
+  compared to raw file stems, which never went through the same
+  transform. Result: `obs orphans` and `obs links` never detected
+  incoming links on a vault using Obsidian's own default naming
+  convention (spaces in titles). Two mutually-linked notes both got
+  reported as orphans. Replaced with a strict resolver (exact/
+  case-insensitive stem match, or path-suffix match for
+  `[[folder/Note]]` links) used consistently across orphans/links/
+  doctor — no slugification, no substring fuzz-matching that could
+  invent a link edge that was never written. Ambiguous bare titles
+  (same stem in two folders) now resolve to "unresolved" rather than
+  silently picking one.
+- `doctor`'s broken-link check previously used a substring-fallback
+  resolver that could mask genuinely broken links (e.g. `[[Meeting]]`
+  would silently match `Meeting Notes.md`). It now uses the same strict
+  resolver as everything else, so it may report links it previously
+  missed.
+- Frontmatter writes (`frontmatter set/batch`, `tags rename/merge`,
+  `rename`) previously round-tripped through `yaml.safe_dump`, which
+  silently dropped comments, reordered keys alphabetically, and
+  reformatted untouched scalars (e.g. `tags: [a, b]` → block style) on
+  *every* save — even when only one field changed. Swapped to
+  `ruamel.yaml` round-trip mode: untouched keys keep their original
+  comments, order, and formatting.
+- **`obs new`/`obs rename` hyphenated every filename** (`Project Alpha`
+  → `Project-Alpha.md`), which doesn't match how a natural
+  `[[Project Alpha]]` wikilink is written — silently breaking
+  incoming-link/orphan detection for every note the tool itself
+  created, i.e. reintroducing the class of bug above via a different
+  path. Filenames now preserve spaces and only sanitize characters
+  actually illegal on the filesystem (`\ / : * ? " < > |`), replacing
+  them with a space rather than deleting them (deleting would glue
+  adjacent words together — `Q3/Q4 Report` → `Q3Q4 Report`).
+- `frontmatter get --json` crashed on any note with a bare date field
+  (`created: 2026-01-01`) — ruamel round-trips it to a real
+  `datetime.date`, which `json.dumps` can't serialize without help.
+
+### Added
+
+- **Delete** — `obs delete <note>` was entirely missing. Interactive
+  confirmation when stdin is a TTY, `--yes`/`-y` to skip it for scripted
+  use; refuses outright (no silent delete) when stdin isn't a TTY and
+  `--yes` wasn't passed. Warns about any notes that still link to the
+  deleted note (now-broken references) using the same link graph.
+- **Section addressing** — `obs section`/`obs patch` read/write a single
+  heading (supports nested `Parent::Child`), a `^block-id` paragraph, or
+  a frontmatter field without touching the rest of the note. Replacing
+  a heading preserves the heading line; replacing a block preserves the
+  `^block-id` anchor even if the replacement content omits it, so other
+  notes' links to it don't silently break. `--create-if-missing` appends
+  a new heading section when the target doesn't exist yet.
+- **Document map** — `obs map <note>` lists headings (with level),
+  block-reference ids, and frontmatter keys.
+- **Richer `--where` filtering** — OR-groups of AND-clauses (e.g.
+  `"tag:#project OR tag:#urgent"`), plus new `path:` and `content:`
+  fields. Now also available on `obs list --where`, not just
+  `frontmatter batch`.
+- **Inline tag management** — `obs tags list/rename/merge --location
+  {frontmatter,inline,both}` now reaches `#tags` written directly in
+  note bodies, not just the frontmatter `tags:` array. Code-fence and
+  inline-code spans are protected (a `#define` inside a code block is
+  never treated as a tag).
+- **Pagination** — `obs list`/`obs search` accept `--cursor`/`--limit`
+  for large vaults; opaque offset-encoded cursor, omitted on the last
+  page, hard error on an invalid cursor.
+- **MCP server** (`obs.mcp_server`, optional `pip install "obs-cli[mcp]"`)
+  — every reference Obsidian MCP server either shells out to Obsidian's
+  Local REST API community plugin or requires the Obsidian app running.
+  This one needs neither: it's a thin MCP wrapper over the exact same
+  vault-file primitives the CLI uses, so an MCP client gets native tool
+  calls (`list_notes`, `get_note`, `search_notes`, `write_note`,
+  `patch_note`, `manage_frontmatter`, `manage_tags`, `get_links`,
+  `list_orphans`, `delete_note`, `rename_note`, `doctor`) with zero GUI
+  dependency. Run via `obs-mcp` or `python -m obs.mcp_server`.
+
+### Dependencies
+
+- Python 3.10+
+- `ruamel.yaml>=0.18` for round-trip YAML frontmatter parsing (replaces
+  `pyyaml`)
+- Optional: `ripgrep`, `fzf`, `git`, `flatpak`, `mcp>=1.9` (for the MCP
+  server, via the `mcp` extra)
+
 ## 0.1.0 (2026-06-28)
 
 Initial release.

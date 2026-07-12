@@ -13,6 +13,8 @@ wiki-link-renaming, graph queries, git integration, and fzf.
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import os
 import re
@@ -26,15 +28,18 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, NoReturn, Optional, Sequence, Tuple
 from urllib.parse import quote
 
-try:
-    import yaml
-except ImportError:
-    yaml = None  # type: ignore[assignment]
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
 
 try:
     import tomllib
 except ImportError:
     tomllib = None  # type: ignore[assignment]
+
+_yaml = YAML()
+_yaml.preserve_quotes = True
+_yaml.width = 4096  # avoid re-wrapping long lines on write
+_yaml.indent(mapping=2, sequence=4, offset=2)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -183,83 +188,80 @@ def _resolve_vault(cfg: dict) -> Path:
 # Frontmatter helpers
 # ═══════════════════════════════════════════════════════════════════════════
 
-_FM_RE = re.compile(r"^---\r?\n(.*?)\r?\n---", re.DOTALL)
+_FM_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.DOTALL)
 
 
-def _parse_fm(text: str) -> dict:
-    """Parse YAML frontmatter. Uses PyYAML if available, else regex."""
+def _parse_fm(text: str) -> CommentedMap:
+    """Parse YAML frontmatter in round-trip mode — preserves comments,
+    key order, and scalar formatting (e.g. `2026-01-01` stays a bare
+    date, not an ISO-timestamp rewrite) for fields the caller never touches.
+    """
     m = _FM_RE.match(text)
     if not m:
-        return {}
+        return CommentedMap()
     raw = m.group(1)
-    if yaml:
-        try:
-            result = yaml.safe_load(raw)
-            return result if isinstance(result, dict) else {}
-        except yaml.YAMLError:
-            pass
-    # fallback: minimal key-value parser
-    result: dict = {}
-    for line in raw.splitlines():
-        if ":" not in line:
-            continue
-        key, _, val = line.partition(":")
-        key = key.strip()
-        val = val.strip()
-        if not key:
-            continue
-        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-            val = val[1:-1]
-        if val.startswith("[") and val.endswith("]"):
-            items = [x.strip().strip("'\"") for x in val[1:-1].split(",") if x.strip()]
-            result[key] = items
-        else:
-            result[key] = val
-    return result
+    try:
+        result = _yaml.load(raw)
+    except Exception:
+        return CommentedMap()
+    return result if isinstance(result, CommentedMap) else CommentedMap()
 
 
-def _make_fm(fields: dict) -> str:
-    """Build frontmatter block from a dict."""
-    raw = yaml.safe_dump(fields, default_flow_style=False, allow_unicode=True).strip() if yaml else ""
-    if not raw:
-        lines = ["---"]
-        for k, v in fields.items():
-            if isinstance(v, list):
-                lines.append(f"{k}: [{', '.join(v)}]")
-            elif isinstance(v, bool):
-                lines.append(f"{k}: {'true' if v else 'false'}")
-            else:
-                lines.append(f"{k}: {v}")
-        raw = "\n".join(lines)
-    return f"---\n{raw}\n---"
-
-
-def _read_note(path: Path) -> Tuple[str, dict, str]:
-    """Read a note file → (full_text, frontmatter_dict, body)."""
+def _read_note(path: Path) -> Tuple[str, CommentedMap, str]:
+    """Read a note file → (full_text, frontmatter_map, body)."""
     text = path.read_text(errors="replace")
     m = _FM_RE.match(text)
     if m:
-        body = text[m.end():].lstrip("\n")
+        body = text[m.end():]
         fm = _parse_fm(text)
     else:
-        fm = {}
+        fm = CommentedMap()
         body = text
     return text, fm, body
 
 
-def _write_note(path: Path, fm: dict, body: str) -> None:
-    """Write a note with frontmatter block + body."""
-    content = _make_fm(fm) + "\n" + body
+def _write_note(path: Path, fm: Any, body: str) -> None:
+    """Write a note with frontmatter block + body.
+
+    Round-trips through ruamel.yaml so untouched keys keep their original
+    comments/order/quote-style — a plain-dict safe_dump would silently
+    rewrite every sibling field on every save.
+    """
+    if fm:
+        buf = io.StringIO()
+        _yaml.dump(fm, buf)
+        yaml_text = buf.getvalue().rstrip("\n")
+        content = f"---\n{yaml_text}\n---\n{body}"
+    else:
+        content = body
     path.write_text(content)
 
 
-def _slugify(title: str) -> str:
-    return re.sub(r"[^\w\s-]", "", title).strip().replace(" ", "-")
+_ILLEGAL_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
+def _safe_filename(title: str) -> str:
+    """Sanitize a title into a filesystem-safe filename, mirroring
+    Obsidian's own convention: strip only characters illegal on common
+    filesystems, keep spaces and everything else untouched.
+
+    Deliberately does NOT hyphenate spaces — a wikilink typed as
+    `[[My Title]]` (Obsidian's own default when you link a note) has to
+    match the real filename `My Title.md`. A tool that hyphenates on
+    creation produces files that don't match how their own title would
+    naturally be linked, silently breaking incoming-link/orphan
+    detection for exactly the notes this tool just created.
+    """
+    # Replace (not delete) illegal chars — deleting would glue adjacent
+    # words together (`Q3/Q4 Report` -> `Q3Q4 Report`) and could collide
+    # two different titles onto the same filename.
+    name = _ILLEGAL_FILENAME_CHARS.sub(" ", title).strip()
+    return re.sub(r"\s+", " ", name)
 
 
 def _find_note(vault: Path, query: str) -> Optional[Path]:
     """Resolve a query to a note path. Supports slug, stem, substring."""
-    slug = _slugify(query)
+    slug = _safe_filename(query)
     candidates = sorted(vault.rglob("*.md"))
 
     # exact slug match
@@ -298,6 +300,73 @@ def _extract_wikilinks(text: str) -> List[str]:
     return [m.group(1).strip() for m in _WIKI_RE.finditer(text)]
 
 
+def _resolve_link_target(vault: Path, target: str, notes: Sequence[Path]) -> Optional[Path]:
+    """Strictly resolve a raw [[wiki-link]] target to a real file.
+
+    Deliberately has NO substring/fuzzy fallback: a fuzzy match (e.g. via
+    _find_note) would resolve `[[Meeting]]` to `Meeting Notes.md` and
+    invent a link edge that was never written. Ambiguous matches — more
+    than one file with the same stem in different folders — resolve to
+    None (unresolved) rather than guessing, same as "not found".
+
+    Supports bare titles (`[[Meeting Notes]]`, matched by filename stem,
+    case-insensitive) and path-qualified links (`[[folder/Meeting Notes]]`,
+    matched by relative-path suffix) for vaults with nested subfolders.
+    """
+    target = target.strip()
+    if not target:
+        return None
+
+    if "/" in target:
+        parts = Path(target).parts
+        parts_lower = tuple(p.lower() for p in parts)
+        exact: List[Path] = []
+        ci: List[Path] = []
+        for p in notes:
+            rel_parts = p.relative_to(vault).with_suffix("").parts
+            if len(rel_parts) < len(parts):
+                continue
+            tail = rel_parts[-len(parts):]
+            if tail == parts:
+                exact.append(p)
+            elif tuple(x.lower() for x in tail) == parts_lower:
+                ci.append(p)
+        pool = exact or ci
+        return pool[0] if len(pool) == 1 else None
+
+    exact_stem = [p for p in notes if p.stem == target]
+    if len(exact_stem) == 1:
+        return exact_stem[0]
+    if len(exact_stem) > 1:
+        return None
+    ci_stem = [p for p in notes if p.stem.lower() == target.lower()]
+    return ci_stem[0] if len(ci_stem) == 1 else None
+
+
+def _build_link_graph(
+    vault: Path, notes: Optional[Sequence[Path]] = None
+) -> Tuple[Dict[Path, List[Path]], Dict[Path, List[str]]]:
+    """Scan the vault once, resolving every [[wiki-link]] against real files.
+
+    Returns (outgoing, unresolved):
+      outgoing[note]   -> list of real files that note successfully links to
+      unresolved[note]  -> raw target strings that didn't resolve to exactly
+                            one file (broken link, or ambiguous title)
+    """
+    all_notes = list(notes) if notes is not None else sorted(vault.rglob("*.md"))
+    outgoing: Dict[Path, List[Path]] = defaultdict(list)
+    unresolved: Dict[Path, List[str]] = defaultdict(list)
+    for p in all_notes:
+        text = p.read_text(errors="replace")
+        for raw_target in _extract_wikilinks(text):
+            resolved = _resolve_link_target(vault, raw_target, all_notes)
+            if resolved:
+                outgoing[p].append(resolved)
+            else:
+                unresolved[p].append(raw_target)
+    return outgoing, unresolved
+
+
 def _rename_wikilinks(vault: Path, old_slug: str, new_slug: str, dry_run: bool = False) -> int:
     """Update all [[Old Slug]] → [[New Slug]] across the vault."""
     count = 0
@@ -323,6 +392,234 @@ def _rename_wikilinks(vault: Path, old_slug: str, new_slug: str, dry_run: bool =
             if not dry_run:
                 p.write_text(updated)
     return count
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Section addressing — heading / block / frontmatter boundary detection
+# ═══════════════════════════════════════════════════════════════════════════
+
+_FENCE_START_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
+_BLOCK_ID_LIST_RE = re.compile(r"\^([A-Za-z0-9_-]+)\s*$")
+
+
+def _compute_fence_mask(lines: Sequence[str]) -> List[bool]:
+    """True at line indices inside a fenced code block (``` or ~~~).
+
+    A closing fence must use the same character as its opener and be at
+    least as long (CommonMark rule) — a stray ``` inside a ~~~ fence
+    doesn't close it. An unclosed fence runs to EOF.
+    """
+    mask = [False] * len(lines)
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for i, line in enumerate(lines):
+        m = _FENCE_START_RE.match(line)
+        if not in_fence:
+            if m:
+                in_fence = True
+                fence_char = m.group(1)[0]
+                fence_len = len(m.group(1))
+            mask[i] = bool(m)
+        else:
+            mask[i] = True
+            if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len:
+                in_fence = False
+    return mask
+
+
+def _frontmatter_body_start(lines: Sequence[str]) -> int:
+    """Index of the first body line, skipping a leading frontmatter block."""
+    if not lines or lines[0].strip() != "---":
+        return 0
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            return i + 1
+    return 0
+
+
+def _find_heading_range(
+    lines: Sequence[str], fence_mask: Sequence[bool], target: str
+) -> Optional[Tuple[int, int, int]]:
+    """Resolve a heading target, e.g. 'Parent::Child' for nested headings.
+
+    Returns (start_line, end_line, level) — end_line exclusive. The slice
+    runs from the matched heading down to the next heading at an
+    equal-or-shallower level (or EOF if none). First match after the
+    cursor wins; duplicate heading text at the same level is not
+    disambiguated (matches the upstream reference behavior).
+    """
+    parts = [p.strip() for p in target.split("::") if p.strip()]
+    if not parts:
+        return None
+
+    cursor = _frontmatter_body_start(lines)
+    parent_level = 0
+    found_line = -1
+    found_level = 0
+
+    for part in parts:
+        found_line = -1
+        for i in range(cursor, len(lines)):
+            if fence_mask[i]:
+                continue
+            m = _HEADING_RE.match(lines[i])
+            if not m:
+                continue
+            level = len(m.group(1))
+            text = m.group(2).strip()
+            if parent_level > 0 and level <= parent_level:
+                break  # exited parent's scope without finding this part
+            if text == part and (parent_level == 0 or level > parent_level):
+                found_line = i
+                found_level = level
+                break
+        if found_line == -1:
+            return None
+        cursor = found_line + 1
+        parent_level = found_level
+
+    start_line = found_line
+    end_line = len(lines)
+    for i in range(cursor, len(lines)):
+        if fence_mask[i]:
+            continue
+        m = _HEADING_RE.match(lines[i])
+        if m and len(m.group(1)) <= parent_level:
+            end_line = i
+            break
+    return start_line, end_line, parent_level
+
+
+def _find_block_range(
+    lines: Sequence[str], fence_mask: Sequence[bool], block_id: str
+) -> Optional[Tuple[int, int]]:
+    """Resolve a `^block-id` reference to its owning paragraph.
+
+    Walks backward from the line carrying the block ID while the
+    preceding line is neither blank nor a heading — that span is "the
+    paragraph" the block ID names. Returns (start_line, end_line)
+    inclusive of the block-ID line.
+    """
+    escaped = re.escape(block_id)
+    ref_re = re.compile(r"(^|\s)\^" + escaped + r"\s*$")
+    for i, line in enumerate(lines):
+        if fence_mask[i]:
+            continue
+        if ref_re.search(line):
+            start = i
+            while (
+                start > 0
+                and lines[start - 1].strip() != ""
+                and not _HEADING_RE.match(lines[start - 1])
+            ):
+                start -= 1
+            return start, i + 1
+    return None
+
+
+def _document_map(vault: Path, note: Path) -> Dict[str, Any]:
+    """Headings (with level), block-reference IDs, and frontmatter keys —
+    three passes over the same fence-masked line array."""
+    text = note.read_text(errors="replace")
+    lines = text.splitlines()
+    fence_mask = _compute_fence_mask(lines)
+    body_start = _frontmatter_body_start(lines)
+
+    headings = []
+    blocks = []
+    for i in range(body_start, len(lines)):
+        if fence_mask[i]:
+            continue
+        hm = _HEADING_RE.match(lines[i])
+        if hm:
+            headings.append({"level": len(hm.group(1)), "text": hm.group(2).strip()})
+        bm = _BLOCK_ID_LIST_RE.search(lines[i])
+        if bm:
+            blocks.append(bm.group(1))
+
+    _, fm, _ = _read_note(note)
+    return {
+        "path": str(_rel(vault, note)),
+        "headings": headings,
+        "blocks": blocks,
+        "frontmatter_fields": list(fm.keys()),
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Inline tag helpers — code-fence/inline-code protected
+# ═══════════════════════════════════════════════════════════════════════════
+
+_PROTECTED_SEGMENT_RE = re.compile(r"(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)")
+_INLINE_TAG_LIST_RE = re.compile(r"(^|[^\w/])#([a-zA-Z][\w/-]*)")
+
+
+def _split_protected_segments(text: str) -> List[Tuple[bool, str]]:
+    """Split text into (is_protected, chunk) pairs. Protected chunks are
+    fenced code blocks or inline code spans — tag matching must never
+    touch them (a `#define` in a code sample isn't a tag)."""
+    segments: List[Tuple[bool, str]] = []
+    pos = 0
+    for m in _PROTECTED_SEGMENT_RE.finditer(text):
+        if m.start() > pos:
+            segments.append((False, text[pos : m.start()]))
+        segments.append((True, m.group(0)))
+        pos = m.end()
+    if pos < len(text):
+        segments.append((False, text[pos:]))
+    return segments
+
+
+def _inline_tag_regex(tag: str) -> re.Pattern:
+    escaped = re.escape(tag)
+    return re.compile(r"(^|[^\w/])#" + escaped + r"(?![\w/-])")
+
+
+def _list_inline_tags(body: str) -> List[str]:
+    tags = []
+    for protected, chunk in _split_protected_segments(body):
+        if protected:
+            continue
+        tags.extend(m.group(2) for m in _INLINE_TAG_LIST_RE.finditer(chunk))
+    return tags
+
+
+def _rename_inline_tag(body: str, old: str, new: str) -> Tuple[str, int]:
+    pattern = _inline_tag_regex(old)
+    count = 0
+
+    def _repl(m: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return f"{m.group(1)}#{new}"
+
+    out = []
+    for protected, chunk in _split_protected_segments(body):
+        out.append(chunk if protected else pattern.sub(_repl, chunk))
+    return "".join(out), count
+
+
+def _remove_inline_tag(body: str, tag: str) -> Tuple[str, int]:
+    pattern = _inline_tag_regex(tag)
+    count = 0
+
+    def _repl(m: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return m.group(1)
+
+    out = []
+    for protected, chunk in _split_protected_segments(body):
+        if protected:
+            out.append(chunk)
+            continue
+        chunk = pattern.sub(_repl, chunk)
+        chunk = re.sub(r"[ \t]{2,}", " ", chunk)
+        chunk = re.sub(r"[ \t]+\n", "\n", chunk)
+        out.append(chunk)
+    return "".join(out), count
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -438,7 +735,7 @@ def cmd_new(args: argparse.Namespace, cfg: dict) -> None:
     """Create a new note."""
     vault = _resolve_vault(cfg)
     title = args.title
-    slug = _slugify(title)
+    slug = _safe_filename(title)
     filepath = vault / f"{slug}.md"
 
     if filepath.exists():
@@ -505,7 +802,7 @@ def cmd_capture(args: argparse.Namespace, cfg: dict) -> None:
 
     # Determine target: daily note or named note
     if args.title:
-        slug = _slugify(args.title)
+        slug = _safe_filename(args.title)
         filepath = vault / f"{slug}.md"
         if not filepath.exists():
             today = date.today().isoformat()
@@ -591,9 +888,11 @@ def cmd_search(args: argparse.Namespace, cfg: dict) -> None:
         print(_c("no results", _DIM))
         return
 
-    print(_c(f"\n  {len(ranked)} result(s) for '{query}':", _CYAN, _BOLD))
+    page, next_cursor, total = _paginate(ranked, args.cursor, args.limit or _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE)
+
+    print(_c(f"\n  {len(page)} of {total} result(s) for '{query}':", _CYAN, _BOLD))
     print()
-    for rel in ranked:
+    for rel in page:
         hits = content_hits.get(rel, [])
         score = _c(
             f"[{len(hits)} hit{'s' if len(hits) != 1 else ''}]"
@@ -606,6 +905,9 @@ def cmd_search(args: argparse.Namespace, cfg: dict) -> None:
             print(f"    {_c(str(lineno), _DIM)}: {highlighted}")
         if len(hits) > 5:
             print(f"    {_c(f'… and {len(hits)-5} more lines', _DIM)}")
+        print()
+    if next_cursor:
+        print(_c(f"  more results — obs search \"{query}\" --cursor {next_cursor}", _DIM))
         print()
 
 
@@ -693,22 +995,26 @@ def cmd_list(args: argparse.Namespace, cfg: dict) -> None:
 
     matched: List[Tuple[Path, dict]] = []
     for note in notes:
-        _, fm, _ = _read_note(note)
+        _, fm, body = _read_note(note)
         if tag_filter:
             tags = fm.get("tags", [])
             if isinstance(tags, str):
                 tags = [t.strip() for t in tags.split(",")]
             if tag_filter not in tags:
                 continue
+        if args.where and not _match_query(vault, note, fm, body, args.where):
+            continue
         matched.append((note, fm))
 
     if tag_filter and not matched:
         print(_c(f"no notes with tag '{tag_filter}'", _DIM))
         return
 
-    print(_c(f"Notes ({len(matched)}):", _CYAN, _BOLD))
+    page, next_cursor, total = _paginate(matched, args.cursor, args.limit or _DEFAULT_PAGE_SIZE, _MAX_PAGE_SIZE)
+
+    print(_c(f"Notes ({len(page)} of {total}):", _CYAN, _BOLD))
     print()
-    for note, fm in matched:
+    for note, fm in page:
         rel = _rel(vault, note)
         title = fm.get("title") or note.stem
         created = fm.get("created", "")
@@ -722,6 +1028,9 @@ def cmd_list(args: argparse.Namespace, cfg: dict) -> None:
         print(f"  {_c(rel, _GREEN)}{date_str}")
         print(f"    {_c(title, _BOLD)}{tag_str}")
     print()
+    if next_cursor:
+        print(_c(f"  more results — obs list --cursor {next_cursor} ...", _DIM))
+        print()
 
 
 def cmd_rename(args: argparse.Namespace, cfg: dict) -> None:
@@ -729,7 +1038,7 @@ def cmd_rename(args: argparse.Namespace, cfg: dict) -> None:
     vault = _resolve_vault(cfg)
     old_query = args.old
     new_title = args.new
-    new_slug = _slugify(new_title)
+    new_slug = _safe_filename(new_title)
 
     old_path = _note_path(vault, old_query)
     old_slug = old_path.stem
@@ -760,6 +1069,190 @@ def cmd_rename(args: argparse.Namespace, cfg: dict) -> None:
         print(_c(f"  updated {fixed} wiki-link(s) across vault", _DIM))
 
 
+def cmd_section(args: argparse.Namespace, cfg: dict) -> None:
+    """Read a single addressable section of a note: heading, block, or
+    frontmatter field."""
+    vault = _resolve_vault(cfg)
+    note = _note_path(vault, args.note)
+    text = note.read_text(errors="replace")
+    lines = text.splitlines()
+    fence_mask = _compute_fence_mask(lines)
+
+    targets = [t for t in (args.heading, args.block, args.frontmatter) if t]
+    if len(targets) != 1:
+        _die("specify exactly one of --heading, --block, --frontmatter")
+
+    if args.heading:
+        rng = _find_heading_range(lines, fence_mask, args.heading)
+        if not rng:
+            _die(f"heading not found: {args.heading}")
+        start, end, _level = rng
+        print("\n".join(lines[start:end]).rstrip())
+    elif args.block:
+        rng = _find_block_range(lines, fence_mask, args.block)
+        if not rng:
+            _die(f"block not found: ^{args.block}")
+        start, end = rng
+        print("\n".join(lines[start:end]).rstrip())
+    else:
+        _, fm, _ = _read_note(note)
+        if args.frontmatter not in fm:
+            _die(f"frontmatter field not found: {args.frontmatter}")
+        val = fm[args.frontmatter]
+        print(", ".join(str(v) for v in val) if isinstance(val, list) else val)
+
+
+def cmd_map(args: argparse.Namespace, cfg: dict) -> None:
+    """Document map: headings, block-reference IDs, frontmatter keys."""
+    vault = _resolve_vault(cfg)
+    note = _note_path(vault, args.note)
+    doc_map = _document_map(vault, note)
+
+    if args.json:
+        print(json.dumps(doc_map, indent=2))
+        return
+
+    print(_c(f"Map: {doc_map['path']}", _CYAN, _BOLD))
+    print()
+    if doc_map["headings"]:
+        print(_c("Headings:", _YELLOW))
+        for h in doc_map["headings"]:
+            print(f"  {'  ' * (h['level'] - 1)}{_c('#' * h['level'], _DIM)} {h['text']}")
+    else:
+        print(_c("Headings: none", _DIM))
+    print()
+    if doc_map["blocks"]:
+        print(_c("Block references:", _YELLOW))
+        for b in doc_map["blocks"]:
+            print(f"  {_c('^' + b, _MAGENTA)}")
+    else:
+        print(_c("Block references: none", _DIM))
+    print()
+    if doc_map["frontmatter_fields"]:
+        print(_c("Frontmatter fields:", _YELLOW))
+        print(f"  {', '.join(doc_map['frontmatter_fields'])}")
+    else:
+        print(_c("Frontmatter fields: none", _DIM))
+
+
+def cmd_patch(args: argparse.Namespace, cfg: dict) -> None:
+    """Surgically append/prepend/replace a heading, block, or frontmatter
+    field — leaves the rest of the note untouched."""
+    vault = _resolve_vault(cfg)
+    note = _note_path(vault, args.note)
+    before_size = note.stat().st_size
+
+    targets = [t for t in (args.heading, args.block, args.frontmatter) if t]
+    if len(targets) != 1:
+        _die("specify exactly one of --heading, --block, --frontmatter")
+
+    content = sys.stdin.read() if args.content == "-" else args.content
+    op = args.operation
+
+    if args.frontmatter:
+        if op not in ("replace", "append"):
+            _die(f"--frontmatter only supports replace/append, not {op}")
+        _, fm, body = _read_note(note)
+        key = args.frontmatter
+        if op == "replace":
+            fm[key] = content
+        else:
+            existing = fm.get(key, "")
+            fm[key] = f"{existing}{content}" if existing else content
+        fm["modified"] = date.today().isoformat()
+        _write_note(note, fm, body)
+        after_size = note.stat().st_size
+        _ok(f"patched frontmatter.{key} on {_c(_rel(vault, note), _GREEN)} ({before_size}→{after_size} bytes)")
+        return
+
+    text = note.read_text(errors="replace")
+    trailing_nl = text.endswith("\n")
+    lines = text.splitlines()
+    fence_mask = _compute_fence_mask(lines)
+    content_lines = content.splitlines()
+
+    if args.heading:
+        rng = _find_heading_range(lines, fence_mask, args.heading)
+        if rng is None:
+            if not args.create_if_missing:
+                _die(f"heading not found: {args.heading} (use --create-if-missing to add it)")
+            label = args.heading.split("::")[-1]
+            pad = [""] if lines and lines[-1].strip() else []
+            new_lines = lines + pad + [f"## {label}", ""] + content_lines
+        else:
+            start, end, _level = rng
+            if op == "replace":
+                new_lines = lines[: start + 1] + content_lines + lines[end:]
+            elif op == "prepend":
+                new_lines = lines[: start + 1] + content_lines + lines[start + 1 :]
+            elif op == "append":
+                new_lines = lines[:end] + content_lines + lines[end:]
+            else:
+                _die(f"unknown operation: {op}")
+                return
+    else:  # --block
+        rng = _find_block_range(lines, fence_mask, args.block)
+        if rng is None:
+            _die(f"block not found: ^{args.block}")
+        start, end = rng
+        if op == "replace":
+            # The ^block-id often lives inline at the end of the paragraph's
+            # last line (not on its own line) — a blind slice-replace could
+            # silently drop the anchor and break anything else in the vault
+            # that links to it. Re-attach it if the caller's content omits it.
+            marker = f"^{args.block}"
+            new_content_lines = list(content_lines)
+            if not any(marker in cl for cl in new_content_lines):
+                if new_content_lines:
+                    new_content_lines[-1] = new_content_lines[-1].rstrip() + f" {marker}"
+                else:
+                    new_content_lines = [marker]
+            new_lines = lines[:start] + new_content_lines + lines[end:]
+        elif op == "prepend":
+            new_lines = lines[:start] + content_lines + lines[start:]
+        elif op == "append":
+            new_lines = lines[:end] + content_lines + lines[end:]
+        else:
+            _die(f"unknown operation: {op}")
+            return
+
+    note.write_text("\n".join(new_lines) + ("\n" if trailing_nl else ""))
+    after_size = note.stat().st_size
+    target_desc = args.heading or f"^{args.block}"
+    _ok(f"patched '{target_desc}' on {_c(_rel(vault, note), _GREEN)} ({before_size}→{after_size} bytes)")
+
+
+def cmd_delete(args: argparse.Namespace, cfg: dict) -> None:
+    """Permanently delete a note, with confirmation."""
+    vault = _resolve_vault(cfg)
+    note = _note_path(vault, args.query)
+    rel = _rel(vault, note)
+    size = note.stat().st_size
+
+    if not args.yes:
+        if sys.stdin.isatty():
+            answer = input(_c(f"Permanently delete '{rel}' ({size} bytes)? [y/N] ", _YELLOW))
+            if answer.strip().lower() not in ("y", "yes"):
+                print(_c("cancelled", _DIM))
+                return
+        else:
+            _die(f"refusing to delete '{rel}' without --yes (stdin is not a TTY)")
+
+    notes = sorted(vault.rglob("*.md"))
+    outgoing, _unresolved = _build_link_graph(vault, notes)
+    referrers = sorted(
+        (p for p, targets in outgoing.items() if note in targets and p != note),
+        key=lambda p: str(p),
+    )
+
+    note.unlink()
+    _ok(f"deleted: {_c(rel, _RED)} ({size} bytes)")
+    if referrers:
+        _warn(f"{len(referrers)} note(s) still link to it and will now be broken:")
+        for p in referrers:
+            print(f"    {_c(_rel(vault, p), _YELLOW)}")
+
+
 def cmd_frontmatter(args: argparse.Namespace, cfg: dict) -> None:
     """Get or set frontmatter fields."""
     vault = _resolve_vault(cfg)
@@ -770,7 +1263,11 @@ def cmd_frontmatter(args: argparse.Namespace, cfg: dict) -> None:
             note = _note_path(vault, args.note)
             _, fm, _ = _read_note(note)
             if args.json:
-                print(json.dumps(fm, indent=2))
+                # default=str: ruamel round-trips bare dates (e.g. `created:
+                # 2026-01-01`) to real datetime.date objects, which json
+                # can't serialize natively — str(date) already equals its
+                # isoformat, so this is a lossless, minimal fix.
+                print(json.dumps(fm, indent=2, default=str))
             else:
                 for k, v in fm.items():
                     print(f"{_c(k, _YELLOW)}: {v}")
@@ -802,7 +1299,7 @@ def cmd_frontmatter(args: argparse.Namespace, cfg: dict) -> None:
         updated = 0
         for p in vault.rglob("*.md"):
             full, fm, body = _read_note(p)
-            if expr and not _match_query(p, fm, expr.split()):
+            if expr and not _match_query(vault, p, fm, body, expr):
                 continue
             val: Any = args.value
             if val.startswith("[") and val.endswith("]"):
@@ -818,23 +1315,18 @@ def cmd_orphans(args: argparse.Namespace, cfg: dict) -> None:
     """List notes that no other note links to."""
     vault = _resolve_vault(cfg)
     notes = sorted(vault.rglob("*.md"))
-    # Build link graph
-    linked_to: Dict[str, int] = defaultdict(int)
-    for p in notes:
-        text = p.read_text(errors="replace")
-        for target in _extract_wikilinks(text):
-            linked_to[_slugify(target)] += 1
+    outgoing, _unresolved = _build_link_graph(vault, notes)
+
+    incoming: set[Path] = set()
+    for targets in outgoing.values():
+        incoming.update(targets)
 
     orphans: List[Path] = []
     for p in notes:
-        slug = p.stem
         # skip daily notes and templates
         if p.parent.name in ("Daily", "Templates", ".obsidian"):
             continue
-        if slug not in linked_to:
-            # Check if it links to anything itself
-            text = p.read_text(errors="replace")
-            out_links = _extract_wikilinks(text)
+        if p not in incoming:
             orphans.append(p)
 
     if not orphans:
@@ -844,8 +1336,7 @@ def cmd_orphans(args: argparse.Namespace, cfg: dict) -> None:
     print(_c(f"{len(orphans)} orphan note(s):", _CYAN, _BOLD))
     print()
     for p in orphans:
-        text = p.read_text(errors="replace")
-        out = _extract_wikilinks(text)
+        out = outgoing.get(p, [])
         rel = _rel(vault, p)
         link_info = f"  ({len(out)} outgoing link(s))" if out else _c("  (no links)", _DIM)
         print(f"  {_c(rel, _GREEN)} {link_info}")
@@ -856,22 +1347,15 @@ def cmd_links(args: argparse.Namespace, cfg: dict) -> None:
     """Show incoming and outgoing wiki-links for a note."""
     vault = _resolve_vault(cfg)
     note = _note_path(vault, args.query)
-    slug = note.stem
+    notes = sorted(vault.rglob("*.md"))
+    outgoing, unresolved = _build_link_graph(vault, notes)
 
-    # Outgoing
-    text = note.read_text(errors="replace")
-    out_links = _extract_wikilinks(text)
-
-    # Incoming — scan all notes for links to this slug
-    in_links: List[Path] = []
-    for p in vault.rglob("*.md"):
-        if p == note:
-            continue
-        pt = p.read_text(errors="replace")
-        for target in _extract_wikilinks(pt):
-            if _slugify(target) == slug:
-                in_links.append(p)
-                break
+    in_links = sorted(
+        (p for p, targets in outgoing.items() if note in targets and p != note),
+        key=lambda p: str(p),
+    )
+    out_links = outgoing.get(note, [])
+    out_broken = unresolved.get(note, [])
 
     rel = _rel(vault, note)
     print(_c(f"Links for: {rel}", _CYAN, _BOLD))
@@ -885,13 +1369,13 @@ def cmd_links(args: argparse.Namespace, cfg: dict) -> None:
         print(_c("Incoming: none", _DIM))
     print()
 
-    if out_links:
-        print(_c(f"Outgoing ({len(out_links)}):", _YELLOW))
-        for target in out_links:
-            # resolve target to file
-            tp = _find_note(vault, target)
-            display = _c(_rel(vault, tp), _GREEN) if tp else _c(target, _RED)
-            print(f"  {display}")
+    total_out = len(out_links) + len(out_broken)
+    if total_out:
+        print(_c(f"Outgoing ({total_out}):", _YELLOW))
+        for tp in out_links:
+            print(f"  {_c(_rel(vault, tp), _GREEN)}")
+        for target in out_broken:
+            print(f"  {_c(target, _RED)} {_c('(broken)', _DIM)}")
     else:
         print(_c("Outgoing: none", _DIM))
     print()
@@ -906,16 +1390,13 @@ def cmd_doctor(args: argparse.Namespace, cfg: dict) -> None:
     print(_c("Doctor: checking vault health…", _CYAN, _BOLD))
     print()
 
-    # 1. Broken wiki-links
-    broken: List[Tuple[Path, str]] = []
-    for p in notes:
-        text = p.read_text(errors="replace")
-        for target in _extract_wikilinks(text):
-            if not _find_note(vault, target):
-                # might be a heading anchor [[Note#Heading]] — check if note exists
-                base = target.split("#")[0]
-                if base and not _find_note(vault, base):
-                    broken.append((p, target))
+    # 1. Broken wiki-links — strict resolution (exact/case-insensitive stem
+    # or path-suffix match only; no substring fuzz, so this won't miss a
+    # broken link just because some other note's name happens to contain it)
+    _outgoing, unresolved = _build_link_graph(vault, notes)
+    broken: List[Tuple[Path, str]] = [
+        (p, target) for p, targets in unresolved.items() for target in targets
+    ]
     if broken:
         print(_c(f"  ⚠ {len(broken)} broken wiki-link(s)", _YELLOW, _BOLD))
         for p, target in broken[:10]:
@@ -961,13 +1442,10 @@ def cmd_doctor(args: argparse.Namespace, cfg: dict) -> None:
     print()
 
     # 4. Orphan count
-    all_slugs = {p.stem for p in notes}
-    linked_slugs: set[str] = set()
-    for p in notes:
-        text = p.read_text(errors="replace")
-        for target in _extract_wikilinks(text):
-            linked_slugs.add(_slugify(target))
-    orphan_count = len(all_slugs - linked_slugs)
+    incoming: set[Path] = set()
+    for targets in _outgoing.values():
+        incoming.update(targets)
+    orphan_count = len([p for p in notes if p not in incoming])
     print(_c(f"  ℹ {orphan_count} orphan note(s) (run 'obs orphans')", _CYAN if orphan_count else _GREEN))
 
     if issues == 0:
@@ -977,19 +1455,27 @@ def cmd_doctor(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_tags(args: argparse.Namespace, cfg: dict) -> None:
-    """List, rename, or merge tags across the vault."""
+    """List, rename, or merge tags across the vault — frontmatter, inline
+    body #tags (code-fence/inline-code protected), or both."""
     vault = _resolve_vault(cfg)
+    location = getattr(args, "location", None) or "frontmatter"
+    want_fm = location in ("frontmatter", "both")
+    want_inline = location in ("inline", "both")
 
     if args.action == "list":
         tag_count: Dict[str, int] = defaultdict(int)
         for p in vault.rglob("*.md"):
-            _, fm, _ = _read_note(p)
-            tags = fm.get("tags", [])
-            if isinstance(tags, str):
-                tags = [t.strip() for t in tags.split(",")]
-            if isinstance(tags, list):
-                for tag in tags:
-                    tag_count[str(tag)] += 1
+            _, fm, body = _read_note(p)
+            if want_fm:
+                tags = fm.get("tags", [])
+                if isinstance(tags, str):
+                    tags = [t.strip() for t in tags.split(",")]
+                if isinstance(tags, list):
+                    for tag in tags:
+                        tag_count[str(tag)] += 1
+            if want_inline:
+                for tag in _list_inline_tags(body):
+                    tag_count[tag] += 1
         if not tag_count:
             print(_c("no tags found", _DIM))
             return
@@ -1005,12 +1491,19 @@ def cmd_tags(args: argparse.Namespace, cfg: dict) -> None:
         updated = 0
         for p in vault.rglob("*.md"):
             full, fm, body = _read_note(p)
-            tags = fm.get("tags", [])
-            if isinstance(tags, str):
-                tags = [t.strip() for t in tags.split(",")]
-            if isinstance(tags, list) and old_tag in tags:
-                tags = [new_tag if t == old_tag else t for t in tags]
-                fm["tags"] = tags
+            touched = False
+            if want_fm:
+                tags = fm.get("tags", [])
+                if isinstance(tags, str):
+                    tags = [t.strip() for t in tags.split(",")]
+                if isinstance(tags, list) and old_tag in tags:
+                    fm["tags"] = [new_tag if t == old_tag else t for t in tags]
+                    touched = True
+            if want_inline:
+                body, n = _rename_inline_tag(body, old_tag, new_tag)
+                if n:
+                    touched = True
+            if touched:
                 fm.setdefault("modified", date.today().isoformat())
                 _write_note(p, fm, body)
                 updated += 1
@@ -1022,14 +1515,22 @@ def cmd_tags(args: argparse.Namespace, cfg: dict) -> None:
         updated = 0
         for p in vault.rglob("*.md"):
             full, fm, body = _read_note(p)
-            tags = fm.get("tags", [])
-            if isinstance(tags, str):
-                tags = [t.strip() for t in tags.split(",")]
-            if isinstance(tags, list) and source in tags:
-                tags = [t for t in tags if t != source]
-                if target not in tags:
-                    tags.append(target)
-                fm["tags"] = tags
+            touched = False
+            if want_fm:
+                tags = fm.get("tags", [])
+                if isinstance(tags, str):
+                    tags = [t.strip() for t in tags.split(",")]
+                if isinstance(tags, list) and source in tags:
+                    tags = [t for t in tags if t != source]
+                    if target not in tags:
+                        tags.append(target)
+                    fm["tags"] = tags
+                    touched = True
+            if want_inline:
+                body, n = _rename_inline_tag(body, source, target)
+                if n:
+                    touched = True
+            if touched:
                 fm.setdefault("modified", date.today().isoformat())
                 _write_note(p, fm, body)
                 updated += 1
@@ -1112,7 +1613,7 @@ _COMPLETIONS_BASH = """_obs_completions() {
     local cur prev words cword
     _init_completion || return
 
-    local commands="init config vault new today capture open find search query rename frontmatter orphans links doctor tags git completions"
+    local commands="init config vault new today capture open find search query rename delete section map patch frontmatter orphans links doctor tags git completions"
 
     if [[ $cword -eq 1 ]]; then
         COMPREPLY=($(compgen -W "$commands" -- "$cur"))
@@ -1126,6 +1627,7 @@ _COMPLETIONS_BASH = """_obs_completions() {
         open|find|search|links)
                    COMPREPLY=($(compgen -W "--dry-run" -- "$cur")) ;;
         rename)    COMPREPLY=($(compgen -W "--no-fix --dry-run" -- "$cur")) ;;
+        delete)    COMPREPLY=($(compgen -W "--yes" -- "$cur")) ;;
         tags)      COMPREPLY=($(compgen -W "list rename merge" -- "$cur")) ;;
         frontmatter)
                    COMPREPLY=($(compgen -W "get set batch" -- "$cur")) ;;
@@ -1148,6 +1650,10 @@ _obs() {
         'find:interactive fuzzy find'
         'search:full-text search'
         'rename:rename a note with link fixing'
+        'delete:permanently delete a note'
+        'section:read a heading/block/frontmatter section'
+        'map:document map of a note'
+        'patch:surgically append/prepend/replace a section'
         'frontmatter:get/set frontmatter fields'
         'orphans:find unlinked notes'
         'links:show note links'
@@ -1176,6 +1682,46 @@ def cmd_completions(args: argparse.Namespace, cfg: dict) -> None:
 # Utilities
 # ═══════════════════════════════════════════════════════════════════════════
 
+_DEFAULT_PAGE_SIZE = 50
+_MAX_PAGE_SIZE = 500
+
+
+def _encode_cursor(offset: int, limit: int) -> str:
+    raw = json.dumps({"offset": offset, "limit": limit}).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _decode_cursor(cursor: str) -> Tuple[int, int]:
+    padding = "=" * (-len(cursor) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(cursor + padding)
+        state = json.loads(raw)
+        offset, limit = state["offset"], state["limit"]
+        if not isinstance(offset, int) or not isinstance(limit, int) or offset < 0 or limit <= 0:
+            raise ValueError("out of range")
+    except Exception:
+        _die(f"invalid cursor: {cursor}")
+    return offset, limit
+
+
+def _paginate(
+    items: Sequence[Any], cursor: Optional[str], default_limit: int, max_limit: int
+) -> Tuple[List[Any], Optional[str], int]:
+    """Offset+limit pagination, opaque base64url-JSON cursor. The cursor
+    is omitted (not null/empty) on the last page, matching the MCP
+    pagination convention this mirrors."""
+    offset, limit = 0, default_limit
+    if cursor:
+        offset, limit = _decode_cursor(cursor)
+        limit = min(limit, max_limit)
+    total = len(items)
+    if offset >= total:
+        return [], None, total
+    page = list(items[offset : offset + limit])
+    next_cursor = _encode_cursor(offset + limit, limit) if offset + limit < total else None
+    return page, next_cursor, total
+
+
 def _rel(vault: Path, path: Path) -> str:
     """Return relative path for display."""
     try:
@@ -1184,11 +1730,35 @@ def _rel(vault: Path, path: Path) -> str:
         return str(path)
 
 
-def _match_query(path: Path, fm: dict, expr_parts: List[str]) -> bool:
-    """Simple query expression matcher for --where filters.
-    Supports: tag:#foo, created:>90d, modified:>7d
+def _match_date_field(fm: dict, key: str, op: str, days: int) -> bool:
+    """created/modified date-field comparison.
+    '>Nd' = at least N days have passed since the date (older than cutoff).
+    '<Nd' = fewer than N days have passed (newer than cutoff).
+    Missing/unparseable date never matches (fails closed).
+    """
+    raw = fm.get(key)
+    if not raw:
+        return False
+    try:
+        d = date.fromisoformat(str(raw))
+    except (ValueError, TypeError):
+        return False
+    cutoff = date.today() - timedelta(days=days)
+    if op == ">":
+        return d <= cutoff
+    return d > cutoff  # op == "<"
+
+
+def _match_group(rel_path: str, fm: dict, body: str, expr_parts: List[str]) -> bool:
+    """AND-combine every key:value clause in one --where group.
+    Supported keys: tag, created, modified, path, content.
+    Bare 'AND' tokens are a no-op (kept for readable expressions).
+    `rel_path` must be vault-relative — matching against an absolute path
+    would false-positive on directory names above the vault root.
     """
     for part in expr_parts:
+        if part.upper() == "AND":
+            continue
         if ":" not in part:
             continue
         key, _, val = part.partition(":")
@@ -1198,27 +1768,36 @@ def _match_query(path: Path, fm: dict, expr_parts: List[str]) -> bool:
                 tags = [t.strip() for t in tags.split(",")]
             if val[1:] not in tags:
                 return False
-        elif key == "created" and val.startswith(">"):
+        elif key in ("created", "modified") and val[:1] in (">", "<"):
             try:
                 days = int(val[1:].rstrip("d"))
-                cd = fm.get("created")
-                if cd:
-                    cd_date = date.fromisoformat(str(cd))
-                    if cd_date > date.today() - timedelta(days=days):
-                        return False
-            except (ValueError, TypeError):
-                pass
-        elif key == "modified" and val.startswith(">"):
-            try:
-                days = int(val[1:].rstrip("d"))
-                md = fm.get("modified")
-                if md:
-                    md_date = date.fromisoformat(str(md))
-                    if md_date > date.today() - timedelta(days=days):
-                        return False
-            except (ValueError, TypeError):
-                pass
+            except ValueError:
+                continue
+            if not _match_date_field(fm, key, val[0], days):
+                return False
+        elif key == "path":
+            if val.lower() not in rel_path.lower():
+                return False
+        elif key == "content":
+            if val.lower() not in body.lower():
+                return False
     return True
+
+
+def _match_query(vault: Path, path: Path, fm: dict, body: str, expr: str) -> bool:
+    """--where expression matcher.
+
+    Groups separated by the literal word 'OR' are alternatives (any
+    group matching = true); within a group, space-separated clauses are
+    ANDed. e.g. "tag:#project AND modified:>90d OR tag:#urgent".
+    """
+    if not expr:
+        return True
+    groups = [g.strip() for g in re.split(r"\bOR\b", expr) if g.strip()]
+    if not groups:
+        return True
+    rel_path = _rel(vault, path)
+    return any(_match_group(rel_path, fm, body, g.split()) for g in groups)
 
 
 def _edit_file(path: Path) -> None:
@@ -1319,6 +1898,8 @@ def _build_parser() -> argparse.ArgumentParser:
     # search
     ps = sub.add_parser("search", help="full-text search")
     ps.add_argument("query", help="search query")
+    ps.add_argument("--cursor", metavar="CURSOR", help="pagination cursor from a previous page")
+    ps.add_argument("--limit", type=int, metavar="N", help=f"page size (default {_DEFAULT_PAGE_SIZE}, max {_MAX_PAGE_SIZE})")
     ps.set_defaults(fn=cmd_search)
 
     # find
@@ -1330,6 +1911,9 @@ def _build_parser() -> argparse.ArgumentParser:
     # list
     plist = sub.add_parser("list", help="list notes")
     plist.add_argument("--tag", metavar="TAG", help="filter by tag")
+    plist.add_argument("--where", metavar="EXPR", help="filter expression, e.g. \"tag:#project AND modified:>90d\"")
+    plist.add_argument("--cursor", metavar="CURSOR", help="pagination cursor from a previous page")
+    plist.add_argument("--limit", type=int, metavar="N", help=f"page size (default {_DEFAULT_PAGE_SIZE}, max {_MAX_PAGE_SIZE})")
     plist.set_defaults(fn=cmd_list)
 
     # rename
@@ -1350,6 +1934,41 @@ def _build_parser() -> argparse.ArgumentParser:
     pfm.add_argument("--json", action="store_true", help="JSON output")
     pfm.set_defaults(fn=cmd_frontmatter)
 
+    # section
+    psec = sub.add_parser("section", help="read a heading/block/frontmatter section of a note")
+    psec.add_argument("note", help="note title or slug")
+    psec.add_argument("--heading", metavar="H", help="heading target, 'Parent::Child' for nested")
+    psec.add_argument("--block", metavar="ID", help="block-reference id (without ^)")
+    psec.add_argument("--frontmatter", metavar="KEY", help="frontmatter field name")
+    psec.set_defaults(fn=cmd_section)
+
+    # map
+    pmap = sub.add_parser("map", help="document map: headings, blocks, frontmatter fields")
+    pmap.add_argument("note", help="note title or slug")
+    pmap.add_argument("--json", action="store_true", help="JSON output")
+    pmap.set_defaults(fn=cmd_map)
+
+    # patch
+    ppatch = sub.add_parser("patch", help="surgically append/prepend/replace a section")
+    ppatch.add_argument("note", help="note title or slug")
+    ppatch.add_argument("operation", choices=["append", "prepend", "replace"], help="patch operation")
+    ppatch.add_argument("content", help="content to write, or '-' to read from stdin")
+    ppatch.add_argument("--heading", metavar="H",
+                         help="heading target, 'Parent::Child' for nested. "
+                              "content replaces/joins what's under the heading — "
+                              "the heading line itself is always preserved")
+    ppatch.add_argument("--block", metavar="ID", help="block-reference id (without ^) — content targets the paragraph body, the ^id line is preserved")
+    ppatch.add_argument("--frontmatter", metavar="KEY", help="frontmatter field name")
+    ppatch.add_argument("--create-if-missing", action="store_true",
+                         help="append a new ## heading at EOF if --heading target doesn't exist")
+    ppatch.set_defaults(fn=cmd_patch)
+
+    # delete
+    pdel = sub.add_parser("delete", help="permanently delete a note")
+    pdel.add_argument("query", help="note title or slug")
+    pdel.add_argument("--yes", "-y", action="store_true", help="skip confirmation prompt")
+    pdel.set_defaults(fn=cmd_delete)
+
     # orphans
     sub.add_parser("orphans", help="list notes with no incoming links").set_defaults(fn=cmd_orphans)
 
@@ -1368,6 +1987,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ptg.add_argument("new_tag", nargs="?", help="new tag name")
     ptg.add_argument("source_tag", nargs="?", help="tag to merge from (for merge)")
     ptg.add_argument("target_tag", nargs="?", help="tag to merge into (for merge)")
+    ptg.add_argument("--location", choices=["frontmatter", "inline", "both"], default="frontmatter",
+                      help="where to look for tags (default: frontmatter, matches v0.1.0 behavior)")
     ptg.set_defaults(fn=cmd_tags)
 
     # git
@@ -1405,13 +2026,11 @@ def cmd_vault(args: argparse.Namespace, cfg: dict) -> None:
     last_rel = str(last_file.relative_to(vault)) if last_file else "—"
 
     # Count linked vs orphan
-    all_slugs = {p.stem for p in notes}
-    linked_slugs: set[str] = set()
-    for p in notes:
-        text = p.read_text(errors="replace")
-        for target in _extract_wikilinks(text):
-            linked_slugs.add(_slugify(target))
-    orphan_count = len(all_slugs - linked_slugs)
+    outgoing, _unresolved = _build_link_graph(vault, notes)
+    incoming: set[Path] = set()
+    for targets in outgoing.values():
+        incoming.update(targets)
+    orphan_count = len([p for p in notes if p not in incoming])
 
     # Tag stats
     tag_count: dict[str, int] = defaultdict(int)
