@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "obs-cli"
-version = "0.1.0"
+version = "0.2.0"
 description = "A CLI for Obsidian vaults — capture, search, and manage your knowledge from the terminal"
 readme = "README.md"
 license = { text = "MIT" }
@@ -26,10 +26,11 @@ classifiers = [
   "Topic :: Utilities",
   "Topic :: Text Processing :: Markdown",
 ]
-dependencies = ["pyyaml>=6.0"]
+dependencies = ["ruamel.yaml>=0.18"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "pipx"]
+mcp = ["mcp>=1.9"]
 
 [project.urls]
 Homepage = "https://github.com/kariemseiam/obs-cli"
@@ -39,6 +40,7 @@ Issues = "https://github.com/kariemseiam/obs-cli/issues"
 
 [project.scripts]
 obs = "obs.cli:main"
+obs-mcp = "obs.mcp_server:main"
 
 [project.entry-points."pipx.run"]
 obs = "obs.cli:main"

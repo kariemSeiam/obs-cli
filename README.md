@@ -79,6 +79,11 @@ obs search "API design"
 | 🐙 **Git** | Status, log, commit, diff — vault operations without leaving the terminal |
 | 🎨 **Colors** | Clean ANSI output with `NO_COLOR` support for piping |
 | 🐚 **Completions** | Bash and Zsh shell completion generation |
+| ✂️ **Section Patching** | Surgically append/prepend/replace a heading, `^block-id`, or frontmatter field — leaves the rest of the note untouched |
+| 🗺️ **Document Map** | Headings, block references, and frontmatter keys for any note |
+| 🏷️ **Inline Tags** | Tag management reaches `#tags` written in note bodies too, not just frontmatter — code-fence/inline-code safe |
+| 🗑️ **Delete** | Permanently delete a note, with confirmation and now-broken-link warnings |
+| 🔌 **MCP Server** | Optional native MCP tool-call interface — zero Obsidian GUI/plugin dependency |
 
 ---
 
@@ -93,15 +98,46 @@ obs search <query>       Full-text search with ranking
 obs find [query]         Interactive fzf with live preview
 obs list [--tag T]       List notes, filter by tag
 obs rename <old> <new>   Rename + fix all [[wiki-links]] vault-wide
+obs delete <note>        Permanently delete a note (confirms, warns on broken links)
+obs section <note>       Read a heading/block/frontmatter section
+obs map <note>           Document map: headings, blocks, frontmatter keys
+obs patch <note> <op>    Surgically append/prepend/replace a section
 obs frontmatter get/set  Read/write YAML frontmatter
 obs frontmatter batch    Bulk update with --where filter
 obs links <note>         Show incoming + outgoing links
 obs orphans              Find notes nobody links to
 obs doctor               Check vault health
-obs tags list/rename     Tag management
+obs tags list/rename     Tag management (--location frontmatter/inline/both)
 obs git status/log/diff  Vault git operations
 obs vault                Vault stats
 obs completions bash/zsh Shell completions
+```
+
+### Section patching
+
+```bash
+# Read a section (supports nested headings)
+obs section Roadmap --heading "Q3::Milestones"
+
+# Replace it — heading line itself is preserved
+obs patch Roadmap replace "- Ship v2\n- Close beta" --heading "Q3::Milestones"
+
+# Append under a heading that may not exist yet
+obs patch Notes append "New idea." --heading Ideas --create-if-missing
+
+# Patch a ^block-id paragraph — the anchor survives even if you don't repeat it
+obs patch Notes replace "Updated paragraph." --block key-insight
+```
+
+### MCP server
+
+For MCP clients (Claude Code, Claude Desktop, etc.) — native tool calls
+instead of shelling out, with **no Obsidian app or Local REST API plugin
+required** (every other Obsidian MCP server needs one or both):
+
+```bash
+pipx install "obs-cli[mcp]"
+claude mcp add obs-vault -- obs-mcp
 ```
 
 ### Query expressions
@@ -170,7 +206,7 @@ obs completions zsh > /usr/local/share/zsh/site-functions/_obs
 
 ## Requirements
 
-- **Python 3.10+** — stdlib only, plus `pyyaml` for frontmatter parsing
+- **Python 3.10+** — stdlib only, plus `ruamel.yaml` for round-trip frontmatter parsing (preserves comments, key order, and scalar formatting on every write — a plain YAML dump would silently rewrite untouched fields on save)
 - **Obsidian** (optional) — for the `open` command (flatpak or AppImage)
 - **ripgrep** (optional) — faster search with `rg`
 - **fzf** (optional) — interactive `find` preview mode
