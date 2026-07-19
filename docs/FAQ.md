@@ -29,9 +29,12 @@ Not for most commands. `obs` works directly on the markdown files in your vault.
 
 Yes — `pip install obs-cli` works too. We recommend `pipx` because it creates an isolated environment and keeps `obs` available globally without polluting your system Python.
 
-### Do I need pyyaml?
+### Do I need ruamel.yaml?
 
-Yes. `pyyaml` is the only runtime dependency. It's used for proper YAML frontmatter parsing. Without it, `obs` falls back to a regex-based parser that handles basic key-value pairs but not nested structures.
+Yes. `ruamel.yaml` is the only runtime dependency. It's used for **round-trip**
+frontmatter parsing — a plain YAML `dump` would silently rewrite untouched
+fields (comments, key order, formatting) on every save, which is how a lot of
+note tooling corrupts vaults over time. `obs` keeps your frontmatter byte-stable.
 
 ## Usage
 
@@ -169,14 +172,18 @@ sudo pacman -S ripgrep
 
 ### Frontmatter isn't parsing correctly
 
-Some Obsidian plugins add non-standard YAML. Try:
+`obs` parses frontmatter with `ruamel.yaml` in round-trip mode, so it preserves
+comments, key order, and scalar formatting on write. If a field looks wrong:
 
 ```bash
 # Check what obs sees
-obs frontmatter get --all --note "your-note"
+obs frontmatter get --all --note "your-note" --json
 ```
 
-If you have `pyyaml` installed and it's still wrong, the frontmatter may contain invalid YAML. The regex fallback handles simple `key: value` pairs but not nested structures or multi-line values.
+If the value is still wrong, the frontmatter likely contains invalid YAML
+(e.g. an unquoted value with a `:` in it). Wrap the offending value in quotes
+in the source note — `obs` won't rewrite a malformed block, it'll surface the
+parse error rather than silently corrupt your note.
 
 ### Colors look wrong in my terminal
 

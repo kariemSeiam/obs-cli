@@ -16,6 +16,16 @@
 - **`instructions`** string on the server describing the safety contract, so
   any connected client learns the rules without external docs.
 
+### Docs
+
+- **Accuracy pass across all docs** — aligned `__version__` (`src/obs/__init__.py`)
+  to `0.2.1`; removed the broken `assets/demo.gif` reference from README;
+  fixed CONTRIBUTING's obsolete "single-file" claim (it's a package now) and
+  added `pytest` + the `mcp` extra + the zero-`pyright`-errors target; corrected
+  FAQ's dependency claim (`ruamel.yaml`, not `pyyaml`); added `obs serve` to the
+  README command list; added a full MCP deep-dive (§10) and a code-verified
+  Command Reference appendix to GUIDE.
+
 ## 0.2.1 (2026-07-12)
 
 ### Fixed

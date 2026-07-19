@@ -34,7 +34,9 @@
 
 <br>
 
-![obs demo](assets/demo.gif)
+<!-- A real terminal recording (e.g. asciinema) can be dropped in at
+     assets/demo.gif — intentionally omitted so the README never links
+     to a missing asset. -->
 
 ---
 
@@ -110,6 +112,7 @@ obs doctor               Check vault health
 obs tags list/rename     Tag management (--location frontmatter/inline/both)
 obs git status/log/diff  Vault git operations
 obs vault                Vault stats
+obs serve [--transport] Run the MCP server (agent interface)
 obs completions bash/zsh Shell completions
 ```
 
@@ -245,8 +248,10 @@ obs completions zsh > /usr/local/share/zsh/site-functions/_obs
 
 1. Fork the repo
 2. Create a branch: `git checkout -b feature/my-feature`
-3. Install in dev mode: `pip install -e ".[dev]"`
-4. Run tests: `bash tests/acceptance.sh`
+3. Install in dev mode: `pip install -e ".[dev,mcp]"`
+4. Run the test suites:
+   - `pytest` — the unit/integration suite (preferred, fast, no network)
+   - `bash tests/acceptance.sh` — end-to-end smoke test against a temp vault
 5. Submit a PR
 
 We respond to all PRs within 48 hours.

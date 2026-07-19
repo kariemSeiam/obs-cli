@@ -15,6 +15,8 @@
 7. [Vault Health](#7-vault-health)
 8. [Git Integration](#8-git-integration)
 9. [Advanced Workflows](#9-advanced-workflows)
+10. [MCP Server](#10-mcp-server)
+11. [Command Reference](#command-reference)
 
 ---
 
@@ -359,3 +361,139 @@ alias cn="echo \$* | obs capture --title"
 ```
 
 Then: `c "thought while coding"` or `cn "Book Notes" "chapter 3 summary"`
+
+---
+
+## 10. MCP Server
+
+`obs` can be driven by an AI agent through the **Model Context Protocol**
+instead of shell text. The agent gets typed, structured calls — no scraping
+terminal output. It needs **no Obsidian app or Local REST API plugin** (every
+other Obsidian MCP server needs one or both), because it reuses the exact same
+file-level primitives as the CLI.
+
+### Run it
+
+```bash
+# Default: stdio transport — spawn as a subprocess by your agent
+obs serve
+
+# Remote: streamable HTTP or SSE (e.g. for a shared agent gateway)
+obs serve --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+Register with Claude Code / Claude Desktop:
+
+```bash
+claude mcp add obs-vault -- obs-mcp
+```
+
+### The three MCP primitives
+
+- **Tools** (12, structured JSON) — high-level operations:
+  `list_notes`, `get_note` (section / block / frontmatter addressing +
+  document-map), `search_notes`, `write_note`, `patch_note`,
+  `manage_frontmatter`, `manage_tags`, `get_links`, `list_orphans`,
+  `delete_note`, `rename_note`, `doctor`.
+- **Resources** — the vault as addressable content, read by URI instead of a
+  tool call: `obs://note/{path}`, `obs://daily/{date}`, `obs://tag/{tag}`.
+- **Prompts** — encoded workflows the server hands to a connecting client:
+  `daily_review`, `link_note`.
+
+### Safety contract
+
+Mutating tools are gated so an agent can plan before it writes:
+
+- `delete_note` requires `confirm=true` (no TTY to prompt in an MCP session).
+- `rename_note` / `delete_note` accept `dry_run=true` to **preview** the change
+  — the backlinks that would break and the files that would move — without
+  touching anything.
+- The server ships an `instructions` string describing this contract, so any
+  client learns the rules on connect, without external docs.
+
+### Example agent flow
+
+```
+# Preview what a rename would touch
+rename_note(old_title="Roadmap", new_title="2026 Roadmap", dry_run=true)
+# -> {"dry_run": true, "new_path": "2026 Roadmap.md",
+#     "would_update_backlinks": ["Q3 Planning.md", "Index.md"]}
+
+# Apply once the plan looks right
+rename_note(old_title="Roadmap", new_title="2026 Roadmap")
+
+# Verify nothing broke
+doctor()
+```
+
+### Installation
+
+The MCP server is an optional extra:
+
+```bash
+pipx install "obs-cli[mcp]"      # then: obs serve  /  obs-mcp
+# or, from source
+pip install -e ".[mcp]"
+```
+
+---
+
+## Command Reference
+
+Every `obs` subcommand, code-verified. Positional verbs in `frontmatter`,
+`git`, and `tags` are dispatched inside the command (not argparse
+subcommands); they're listed as `verb` below.
+
+### Notes & capture
+
+| Command | Purpose | Key flags / verbs |
+|---------|---------|-------------------|
+| `obs new <title>` | Create a note | `--tags a,b`, `--template <name>`, `--open` (`-o`), `--no-edit`, `--dry-run` |
+| `obs today` | Create/open today's daily note | `--offset N` (±days), `--open` (`-o`) |
+| `obs capture` | Stdin → daily note (or `--title <name>`) | `--title` (`-t`) |
+| `obs open <title>` | Open a note in Obsidian (flatpak/URI) | `--dry-run` (print URI, don't launch) |
+| `obs delete <note>` | Permanently delete a note | `--yes` (`-y`) (skips the TTY prompt) |
+
+### Search & discovery
+
+| Command | Purpose | Key flags / verbs |
+|---------|---------|-------------------|
+| `obs search <query>` | Full-text search (ripgrep/grep + name match) | `--limit N`, `--cursor <c>` (pagination) |
+| `obs find [query]` | Interactive `fzf` picker | `--raw` (paths only, pipeable) |
+| `obs list` | List notes, newest first | `--tag <t>`, `--where <expr>`, `--limit N`, `--cursor <c>` |
+| `obs links <note>` | Incoming + outgoing wiki-links | — |
+| `obs orphans` | Notes with no incoming links | — |
+| `obs map <note>` | Document map: headings, `^block-id`s, frontmatter keys | `--json` |
+
+### Structure & frontmatter
+
+| Command | Purpose | Key flags / verbs |
+|---------|---------|-------------------|
+| `obs section <note>` | Read one section | `--heading <h>` (nested `Parent::Child`), `--block <id>`, `--frontmatter <key>` |
+| `obs patch <note> <op>` | Append/prepend/replace a section | `<op>` ∈ `append`/`prepend`/`replace`; `--heading`, `--block`, `--frontmatter`, `--create-if-missing` |
+| `obs frontmatter <verb>` | Frontmatter ops | `<verb>` ∈ `get`/`set`/`batch`; `--note <n>`, `--where <expr>`, `--json` |
+| `obs rename <old> <new>` | Rename + fix `[[wiki-links]]` vault-wide | `--no-fix`, `--dry-run` |
+| `obs tags <verb>` | Tag management | `<verb>` ∈ `list`/`rename`/`merge`; `--location frontmatter`/`inline`/`both` |
+
+### Vault & config
+
+| Command | Purpose | Key flags / verbs |
+|---------|---------|-------------------|
+| `obs init <path>` | Create vault skeleton (`.obsidian/`, `Daily/`, `Templates/`, `.gitignore`) | — |
+| `obs config` | Manage configuration | `--vault <path>`, `--list`, `--get <key>` |
+| `obs vault` | Vault stats (note count, orphans, top tags) | — |
+| `obs doctor` | Health check: broken links, missing frontmatter, stale, orphans | — |
+| `obs git <verb>` | Vault git ops | `<verb>` ∈ `status`/`log`/`commit`/`diff`; `--auto`, `-m <msg>`, `--n N`, `--note <n>` |
+
+### Misc
+
+| Command | Purpose | Key flags |
+|---------|---------|-----------|
+| `obs serve` | Run the MCP server (see §10) | `--transport stdio`/`sse`/`streamable-http`, `--host`, `--port` |
+| `obs completions <shell>` | Shell completion script | `<shell>` ∈ `bash`/`zsh` |
+
+---
+
+*See [README.md](../README.md) for the feature matrix and install instructions,
+and [FAQ.md](FAQ.md) for troubleshooting.*
+
