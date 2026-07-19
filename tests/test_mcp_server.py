@@ -81,3 +81,39 @@ def test_doctor_reports_broken_link(vault):
     result = m.doctor()
     assert not result["healthy"]
     assert any(b["target"] == "Nonexistent" for b in result["broken_links"])
+
+
+def test_rename_dry_run_preview_only(vault):
+    m.write_note("Alpha", "See [[Beta]].\n")
+    m.write_note("Beta", "Back [[Alpha]].\n")
+    res = m.rename_note("Alpha", "AlphaRenamed", dry_run=True)
+    assert res["dry_run"] is True
+    # nothing actually moved/rewritten
+    assert (vault / "Alpha.md").exists()
+    assert not (vault / "AlphaRenamed.md").exists()
+    assert "[[Alpha]]" in (vault / "Beta.md").read_text()
+    assert res["would_update_backlinks"] == ["Beta.md"]
+
+
+def test_delete_dry_run_preview_only(vault):
+    m.write_note("Keep", "Links to [[Doomed]].\n")
+    m.write_note("Doomed", "x\n")
+    res = m.delete_note("Doomed", dry_run=True)
+    assert res["dry_run"] is True
+    assert (vault / "Doomed.md").exists()  # untouched
+    assert res["would_break_referrers"] == ["Keep.md"]
+
+
+def test_resources_and_prompts_registered():
+    import asyncio
+
+    async def gather():
+        rt = await m.mcp.list_resource_templates()
+        pr = await m.mcp.list_prompts()
+        return rt, pr
+
+    rt, pr = asyncio.run(gather())
+    assert any(str(t.uriTemplate).startswith("obs://note/") for t in rt)
+    names = {p.name for p in pr}
+    assert {"daily_review", "link_note"}.issubset(names)
+

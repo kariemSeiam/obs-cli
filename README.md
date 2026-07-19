@@ -140,6 +140,25 @@ pipx install "obs-cli[mcp]"
 claude mcp add obs-vault -- obs-mcp
 ```
 
+The server exposes the vault through **all three MCP primitives**:
+
+- **Tools** (12, structured) — `list_notes`, `get_note` (with section /
+  block / frontmatter addressing + document-map), `search_notes`,
+  `write_note`, `patch_note`, `manage_frontmatter`, `manage_tags`,
+  `get_links`, `list_orphans`, `delete_note`, `rename_note`, `doctor`.
+  Mutating tools are gated: `delete_note` requires `confirm=true`, and
+  `rename_note` / `delete_note` accept `dry_run=true` to **preview** the
+  change (backlinks that would break, files that would move) before
+  anything is written — plan-then-act, never blind.
+- **Resources** — the vault as addressable content: `obs://note/{path}`,
+  `obs://daily/{date}`, `obs://tag/{tag}`. Read a note via its URI instead
+  of a tool call.
+- **Prompts** — encoded workflows (`daily_review`, `link_note`) so the
+  server teaches connecting clients *your* way of working with notes.
+
+The server ships an `instructions` string describing this safety contract,
+so any client that connects learns the rules without external docs.
+
 ### Query expressions
 
 Filter notes with expressive queries:

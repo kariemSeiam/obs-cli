@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added (MCP server)
+
+- **Resources** — the vault as addressable content: `obs://note/{path}`,
+  `obs://daily/{date}`, `obs://tag/{tag}`. MCP clients can read a note by
+  URI instead of a tool call. (Previously the server exposed only tools.)
+- **Prompts** — encoded workflows `daily_review` and `link_note` so the
+  server teaches connecting clients how to work the vault.
+- **`dry_run` preview on mutating tools** — `rename_note` and `delete_note`
+  now accept `dry_run=true` to preview the change (backlinks that would
+  break, files that would move) before anything is written. `delete_note`
+  still requires `confirm=true`; the two are independent gates.
+- **`instructions`** string on the server describing the safety contract, so
+  any connected client learns the rules without external docs.
+
 ## 0.2.1 (2026-07-12)
 
 ### Fixed
