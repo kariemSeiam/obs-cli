@@ -24,7 +24,19 @@ from mcp.server.fastmcp import FastMCP
 
 from obs import cli as obs_cli
 
-mcp = FastMCP("obs-vault")
+mcp = FastMCP(
+    "obs-vault",
+    instructions=(
+        "obs-vault gives direct, filesystem-first access to an Obsidian vault — "
+        "no Obsidian app or Local REST API required. Notes are markdown files; "
+        "wiki-links use [[Note Name]] syntax. Mutating tools are gated: "
+        "delete_note requires confirm=true, and rename_note / delete_note accept "
+        "dry_run=true to preview the change (backlinks that would break, files "
+        "that would move) before anything is written. Prefer a dry run before any "
+        "vault-wide change. Read notes via the obs://note/{path} resource instead "
+        "of a tool call when you only need their content."
+    ),
+)
 
 
 def _jsonify(value: Any) -> Any:
@@ -434,30 +446,33 @@ def list_orphans() -> dict:
 
 
 @mcp.tool()
-def delete_note(title: str, confirm: bool = False) -> dict:
+def delete_note(title: str, confirm: bool = False, dry_run: bool = False) -> dict:
     """Permanently delete a note. Requires confirm=true — there is no
     TTY in an MCP session to prompt interactively, so this always
-    requires an explicit, non-default confirmation. Reports any notes
-    that still link to it (now-broken references)."""
-    if not confirm:
-        raise ValueError("refusing to delete without confirm=true")
+    requires an explicit, non-default confirmation. Set dry_run=true to
+    preview the referrers that would become broken links (no deletion)."""
     vault = _vault()
     note = _resolve_note(vault, title)
     rel = obs_cli._rel(vault, note)
-    size = note.stat().st_size
     notes = sorted(vault.rglob("*.md"))
     outgoing, _unresolved = obs_cli._build_link_graph(vault, notes)
     referrers = sorted(
         obs_cli._rel(vault, p) for p, targets in outgoing.items() if note in targets and p != note
     )
+    if dry_run:
+        return {"dry_run": True, "path": rel, "would_break_referrers": referrers}
+    if not confirm:
+        raise ValueError("refusing to delete without confirm=true")
+    size = note.stat().st_size
     note.unlink()
     return {"path": rel, "deleted_bytes": size, "now_broken_referrers": referrers}
 
 
 @mcp.tool()
-def rename_note(old_title: str, new_title: str, fix_links: bool = True) -> dict:
+def rename_note(old_title: str, new_title: str, fix_links: bool = True, dry_run: bool = False) -> dict:
     """Rename a note and, by default, update every [[wiki-link]] across
-    the vault that pointed to its old filename."""
+    the vault that pointed to its old filename. Set dry_run=true to preview
+    the move and the backlinks that would break — no files are touched."""
     vault = _vault()
     old_path = _resolve_note(vault, old_title)
     old_slug = old_path.stem
@@ -465,6 +480,21 @@ def rename_note(old_title: str, new_title: str, fix_links: bool = True) -> dict:
     new_path = old_path.with_stem(new_slug)
     if new_path.exists() and old_path != new_path:
         raise ValueError(f"target already exists: {obs_cli._rel(vault, new_path)}")
+
+    if dry_run:
+        notes = sorted(vault.rglob("*.md"))
+        outgoing, _unresolved = obs_cli._build_link_graph(vault, notes)
+        referrers = sorted(
+            obs_cli._rel(vault, p)
+            for p, targets in outgoing.items()
+            if old_path in targets and p != old_path
+        )
+        return {
+            "dry_run": True,
+            "old_path": f"{old_slug}.md",
+            "new_path": obs_cli._rel(vault, new_path),
+            "would_update_backlinks": referrers if fix_links else [],
+        }
 
     _, fm, body = obs_cli._read_note(old_path)
     fm["title"] = new_title
@@ -517,6 +547,69 @@ def doctor() -> dict:
         "orphan_count": orphan_count,
         "healthy": not broken and not no_fm and not stale,
     }
+
+
+@mcp.resource("obs://note/{path}")
+def note_resource(path: str) -> str:
+    """Read a single note by its vault-relative path (e.g. 'Projects/Foo.md').
+
+    Exposes the vault as addressable content so MCP clients can read a note
+    via its URI instead of a tool call."""
+    vault = _vault()
+    p = (vault / path).resolve()
+    if not str(p).startswith(str(vault)) or not p.exists():
+        return f"# not found\n\nNo note at {path}"
+    return p.read_text(errors="replace")
+
+
+@mcp.resource("obs://daily/{day}")
+def daily_resource(day: str) -> str:
+    """Read a daily note for ISO date {day} (e.g. 2026-07-19)."""
+    vault = _vault()
+    p = (vault / "Daily" / f"{day}.md").resolve()
+    if not p.exists():
+        return f"# no daily note for {day}"
+    return p.read_text(errors="replace")
+
+
+@mcp.resource("obs://tag/{tag}")
+def tag_resource(tag: str) -> str:
+    """List all notes carrying #tag as a markdown index."""
+    vault = _vault()
+    lines = [f"# Notes tagged #{tag}", ""]
+    for p in sorted(vault.rglob("*.md")):
+        _, fm, _ = obs_cli._read_note(p)
+        tags = fm.get("tags", [])
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split(",")]
+        if tag in tags:
+            lines.append(f"- {obs_cli._rel(vault, p)}")
+    return "\n".join(lines) + "\n"
+
+
+@mcp.prompt()
+def daily_review() -> str:
+    """Workflow: review today's captures and file them as linked notes."""
+    return (
+        "Daily review workflow:\n"
+        "1. Read obs://daily/{today} to see today's captures (resource, not a tool).\n"
+        "2. For each capture, write_note() with a descriptive title + tags.\n"
+        "3. Connect notes with [[wiki-links]] so they appear in get_links().\n"
+        "4. Run doctor() to confirm no broken links were introduced.\n"
+        "Prefer dry_run=true on rename_note/delete_note until the plan is confirmed."
+    )
+
+
+@mcp.prompt()
+def link_note(title: str) -> str:
+    """Workflow: connect an existing note into the graph by finding link targets."""
+    return (
+        f"Connect '{title}' into the knowledge graph:\n"
+        f"1. get_note('{title}') to see its content.\n"
+        f"2. search_notes for related topics and decide [[wiki-links]].\n"
+        f"3. patch_note('{title}', 'replace', content, frontmatter_key='linked') to flag it reviewed.\n"
+        f"4. get_links('{title}') to verify incoming/outgoing connections.\n"
+    )
 
 
 def main() -> None:
