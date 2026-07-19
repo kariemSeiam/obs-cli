@@ -1088,21 +1088,31 @@ def cmd_rename(args: argparse.Namespace, cfg: dict) -> None:
     fm["title"] = new_title
     fm["modified"] = date.today().isoformat()
 
-    # Write new file
-    _write_note(new_path, fm, body)
+    # Preview / apply the file move itself. --dry-run must protect BOTH the
+    # move and the link rewrite, otherwise it is decorative on a 1k-note vault.
+    if args.dry_run:
+        print(_c(f"  would rename: {_rel(vault, old_path)} → {_rel(vault, new_path)}",
+                 _YELLOW))
+    else:
+        # Write new file
+        _write_note(new_path, fm, body)
 
-    # Remove old file
-    if old_path != new_path:
-        old_path.unlink()
+        # Remove old file
+        if old_path != new_path:
+            old_path.unlink()
 
     # Update wiki-links across vault
     fixed = 0
     if not args.no_fix:
         fixed = _rename_wikilinks(vault, old_slug, new_slug, dry_run=args.dry_run)
 
-    _ok(f"renamed: {_c(_rel(vault, new_path), _GREEN)}")
-    if fixed:
-        print(_c(f"  updated {fixed} wiki-link(s) across vault", _DIM))
+    if args.dry_run:
+        print(_c(f"dry-run: would rename {_rel(vault, old_path)} and update "
+                 f"{fixed} wiki-link(s) — no changes made", _YELLOW, _BOLD))
+    else:
+        _ok(f"renamed: {_c(_rel(vault, new_path), _GREEN)}")
+        if fixed:
+            print(_c(f"  updated {fixed} wiki-link(s) across vault", _DIM))
 
 
 def cmd_section(args: argparse.Namespace, cfg: dict) -> None:

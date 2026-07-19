@@ -348,3 +348,27 @@ def test_unambiguous_bare_title_still_resolves(tmp_path, capsys):
     _run(tmp_path, ["frontmatter", "get", "title", "--note", "Only"])
     out = capsys.readouterr().out
     assert "Only" in out
+
+
+def test_rename_dry_run_touches_nothing(tmp_path, capsys):
+    """Regression: `obs rename --dry-run` must NOT move the file or rewrite
+    links. This is the safety fix ported from the session work — a dry run
+    used to gate only the link rewrite while still moving the note."""
+    _write(tmp_path, "Alpha.md", "title: Alpha", "Link [[Beta]].\n")
+    _write(tmp_path, "Beta.md", "title: Beta", "Back [[Alpha]].\n")
+    _run(tmp_path, ["rename", "Alpha", "AlphaRenamed", "--dry-run"])
+    # file must NOT have moved
+    assert (tmp_path / "Alpha.md").exists()
+    assert not (tmp_path / "AlphaRenamed.md").exists()
+    # links must NOT have changed
+    assert "[[Alpha]]" in (tmp_path / "Beta.md").read_text()
+
+
+def test_rename_applies_move_and_links(tmp_path, capsys):
+    """Counterpart: without --dry-run, rename moves the note and rewrites links."""
+    _write(tmp_path, "Alpha.md", "title: Alpha", "Link [[Beta]].\n")
+    _write(tmp_path, "Beta.md", "title: Beta", "Back [[Alpha]].\n")
+    _run(tmp_path, ["rename", "Alpha", "AlphaRenamed"])
+    assert (tmp_path / "AlphaRenamed.md").exists()
+    assert not (tmp_path / "Alpha.md").exists()
+    assert "[[AlphaRenamed]]" in (tmp_path / "Beta.md").read_text()
